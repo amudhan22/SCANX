@@ -12,3 +12,4 @@ scanx-core = { path = "../scanx-core" }
 clap = { version = "4", features = ["derive"] }
 tokio = { workspace = true }
 anyhow = { workspace = true }
+serde_json = { workspace = true }
