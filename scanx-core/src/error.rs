@@ -10,7 +10,7 @@ pub enum ScanxError {
     },
 
     #[error("path resolution failed: {0}")]
-    PathResolution(#[from] std::io::Error),
+    PathResolution(std::io::Error),
 
     #[error("LLM backend error: {0}")]
     LlmBackend(String),

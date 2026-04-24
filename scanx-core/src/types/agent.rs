@@ -31,7 +31,7 @@ impl ToolAllowList {
         }
     }
 
-    pub fn scan_only() -> Self {
+    pub fn scan_and_write() -> Self {
         Self {
             tools: [
                 ToolKind::FileRead,
@@ -71,7 +71,7 @@ impl AgentTask {
         Self {
             id: Uuid::new_v4(),
             instruction: "Perform static security analysis on the target files.".into(),
-            allowed_tools: ToolAllowList::scan_only(),
+            allowed_tools: ToolAllowList::scan_and_write(),
             target_paths: paths,
             parent_summary: None,
             timeout: Duration::from_secs(300),
@@ -106,8 +106,8 @@ mod tests {
     }
 
     #[test]
-    fn tool_allow_list_scan_only_allows_write() {
-        let list = ToolAllowList::scan_only();
+    fn tool_allow_list_scan_and_write_allows_write() {
+        let list = ToolAllowList::scan_and_write();
         assert!(list.allows(&ToolKind::FileWrite));
         assert!(!list.allows(&ToolKind::ShellExec));
     }
