@@ -7,3 +7,4 @@ pub mod ast;
 pub mod agents;
 
 pub use error::ScanxError;
+pub use types::{Finding, Severity, Confidence, AgentTask, AgentOutput, AgentContext, ModelTier, ToolAllowList, ToolKind};
