@@ -1,0 +1,15 @@
+[package]
+name = "scanx-tui"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "scanx-tui"
+path = "src/main.rs"
+
+[dependencies]
+scanx-core = { path = "../scanx-core" }
+ratatui = "0.29"
+crossterm = "0.28"
+tokio = { workspace = true }
+anyhow = { workspace = true }

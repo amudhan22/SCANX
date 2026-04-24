@@ -1,0 +1,14 @@
+[package]
+name = "scanx-cli"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "scanx"
+path = "src/main.rs"
+
+[dependencies]
+scanx-core = { path = "../scanx-core" }
+clap = { version = "4", features = ["derive"] }
+tokio = { workspace = true }
+anyhow = { workspace = true }
