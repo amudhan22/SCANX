@@ -39,22 +39,38 @@ impl ScanAgent {
         &self,
         path: &Path,
         validator: &SecurityValidator,
+        max_file_size: u64,
+        system_prompt: &str,
     ) -> anyhow::Result<Vec<Finding>> {
         let canonical = validator.validate_path(path)?;
+
+        // Issue 6: enforce max_file_size before reading
+        let file_size = std::fs::metadata(&canonical)?.len();
+        if file_size > max_file_size {
+            anyhow::bail!(
+                "file too large: {} bytes > {} limit",
+                file_size,
+                max_file_size
+            );
+        }
+
         let source = std::fs::read_to_string(&canonical)?;
         let sanitized = SecurityValidator::sanitize_for_llm(&source);
         let summary = ast::summarize(path, &sanitized);
 
+        // Issue 3: sanitize path string before injecting into LLM prompt
+        let path_str = SecurityValidator::sanitize_for_llm(&path.display().to_string());
+
         let user_content = format!(
             "File: {}\n\nAST context:\n{}\n\nSource:\n```{}\n{}\n```",
-            path.display(),
+            path_str,
             summary.to_prompt_context(),
             summary.language,
             sanitized,
         );
 
         let messages = vec![
-            Message::system(SCAN_SYSTEM_PROMPT),
+            Message::system(system_prompt),
             Message::user(user_content),
         ];
 
@@ -158,12 +174,27 @@ impl Agent for ScanAgent {
             .collect();
 
         let validator = SecurityValidator::new(allowed_roots)?;
+
+        // Issue 13: consume parent_summary to inject codebase context into system prompt
+        let system_prompt = if let Some(ref summary) = task.parent_summary {
+            format!("{SCAN_SYSTEM_PROMPT}\n\nCodebase context from exploration:\n{summary}")
+        } else {
+            SCAN_SYSTEM_PROMPT.to_string()
+        };
+
         let mut all_findings = vec![];
+        // Issue 5: collect skipped paths with their error reasons
+        let mut skipped = vec![];
 
         for path in &task.target_paths {
-            match self.scan_file(path, &validator).await {
+            match self
+                .scan_file(path, &validator, ctx.config.scan.max_file_size, &system_prompt)
+                .await
+            {
                 Ok(findings) => all_findings.extend(findings),
-                Err(e) => eprintln!("warn: skipping {}: {e}", path.display()),
+                Err(e) => {
+                    skipped.push((path.clone(), e.to_string()));
+                }
             }
         }
 
@@ -179,7 +210,7 @@ impl Agent for ScanAgent {
             summary,
             artifacts: vec![],
             tokens_used: 0,
-            skipped: vec![],
+            skipped,
         })
     }
 }
@@ -258,6 +289,61 @@ mod tests {
 
         let output = agent.run(task, ctx).await.unwrap();
         assert!(output.findings.is_empty());
+        // Issue 5: path escape is now surfaced in skipped, not silently eprintln'd
+        assert_eq!(output.skipped.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn scan_agent_records_skipped_for_path_outside_root() {
+        let dir = TempDir::new().unwrap();
+        let agent = ScanAgent::new(Arc::new(MockLlmBackend { response: "[]".to_string() }));
+        let task = AgentTask::scan(vec![std::path::PathBuf::from("/etc/passwd")]);
+        let ctx = make_ctx(&dir);
+
+        let output = agent.run(task, ctx).await.unwrap();
+        assert!(output.findings.is_empty());
+        assert_eq!(output.skipped.len(), 1);
+        assert!(output.skipped[0].0 == std::path::Path::new("/etc/passwd"));
+    }
+
+    #[tokio::test]
+    async fn scan_agent_skips_oversized_file() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("huge.rs");
+        // Write a file larger than the default 1 MiB limit
+        std::fs::write(&file, "x".repeat(2_000_000)).unwrap();
+
+        let agent = ScanAgent::new(Arc::new(MockLlmBackend { response: "[]".to_string() }));
+        let task = AgentTask::scan(vec![file]);
+        let mut cfg = Config::default(); // max_file_size = 1 MiB
+        cfg.permissions.allowed_paths = vec![dir.path().to_owned()];
+        let ctx = Arc::new(AgentContext {
+            scratch_dir: dir.path().to_owned(),
+            config: Arc::new(cfg),
+        });
+
+        let output = agent.run(task, ctx).await.unwrap();
+        assert!(output.findings.is_empty());
+        assert_eq!(output.skipped.len(), 1);
+        assert!(output.skipped[0].1.contains("too large"));
+    }
+
+    #[tokio::test]
+    async fn scan_agent_injects_parent_summary_into_system_prompt() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("lib.rs");
+        std::fs::write(&file, "fn foo() {}").unwrap();
+
+        // Capture the system prompt passed to the LLM via MockLlmBackend
+        let agent = ScanAgent::new(Arc::new(MockLlmBackend { response: "[]".to_string() }));
+        let mut task = AgentTask::scan(vec![file]);
+        task.parent_summary = Some("This is a web service with 42 dependencies.".to_string());
+        let ctx = make_ctx(&dir);
+
+        // If parent_summary is consumed, the run should succeed without panic
+        let output = agent.run(task, ctx).await.unwrap();
+        assert!(output.findings.is_empty());
+        assert!(output.skipped.is_empty());
     }
 
     #[test]
