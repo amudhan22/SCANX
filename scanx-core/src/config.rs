@@ -10,7 +10,9 @@ pub enum LlmProvider {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmConfig {
+    #[serde(default = "default_provider")]
     pub provider: LlmProvider,
+    #[serde(default = "default_model")]
     pub model: String,
     #[serde(default = "default_ollama_url")]
     pub base_url: String,
@@ -21,11 +23,19 @@ fn default_ollama_url() -> String {
     "http://localhost:11434".to_string()
 }
 
+fn default_provider() -> LlmProvider {
+    LlmProvider::Ollama
+}
+
+fn default_model() -> String {
+    "llama3.2".to_string()
+}
+
 impl Default for LlmConfig {
     fn default() -> Self {
         Self {
-            provider: LlmProvider::Ollama,
-            model: "llama3.2".to_string(),
+            provider: default_provider(),
+            model: default_model(),
             base_url: default_ollama_url(),
             api_key: None,
         }
@@ -36,7 +46,7 @@ impl Default for LlmConfig {
 pub struct ScanConfig {
     #[serde(default = "default_max_file_size")]
     pub max_file_size: u64,
-    #[serde(default)]
+    #[serde(default = "default_exclude_patterns")]
     pub exclude_patterns: Vec<String>,
 }
 
@@ -44,11 +54,15 @@ fn default_max_file_size() -> u64 {
     1_048_576 // 1 MiB
 }
 
+fn default_exclude_patterns() -> Vec<String> {
+    vec!["*.test.rs".into(), "*/tests/*".into()]
+}
+
 impl Default for ScanConfig {
     fn default() -> Self {
         Self {
             max_file_size: default_max_file_size(),
-            exclude_patterns: vec!["*.test.rs".into(), "*/tests/*".into()],
+            exclude_patterns: default_exclude_patterns(),
         }
     }
 }
@@ -146,5 +160,13 @@ allowed_paths = ["/tmp/target"]
     fn config_load_from_file_errors_on_missing_file() {
         let result = Config::load_from_file(Path::new("/nonexistent/path.toml"));
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn scan_config_exclude_patterns_defaults_when_section_present() {
+        let toml = "[scan]\nmax_file_size = 100";
+        let cfg = Config::load_from_str(toml).unwrap();
+        assert!(!cfg.scan.exclude_patterns.is_empty());
+        assert_eq!(cfg.scan.exclude_patterns, vec!["*.test.rs", "*/tests/*"]);
     }
 }
