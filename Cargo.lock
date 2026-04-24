@@ -1346,6 +1346,7 @@ dependencies = [
  "anyhow",
  "clap",
  "scanx-core",
+ "serde_json",
  "tokio",
 ]
 
