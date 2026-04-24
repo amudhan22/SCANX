@@ -50,7 +50,8 @@ pub fn detect_language(path: &Path) -> Option<(&'static str, Language)> {
         "rs" => Some(("rust", tree_sitter_rust::LANGUAGE.into())),
         "py" => Some(("python", tree_sitter_python::LANGUAGE.into())),
         "js" | "mjs" => Some(("javascript", tree_sitter_javascript::LANGUAGE.into())),
-        "ts" => Some(("typescript", tree_sitter_javascript::LANGUAGE.into())),
+        "ts" => Some(("typescript", tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())),
+        "tsx" => Some(("tsx", tree_sitter_typescript::LANGUAGE_TSX.into())),
         _ => None,
     }
 }
@@ -221,6 +222,20 @@ fn add(a: i32, b: i32) -> i32 {
         let summary = summarize(&path, "some content");
         assert_eq!(summary.language, "unknown");
         assert!(summary.functions.is_empty());
+    }
+
+    #[test]
+    fn detect_language_typescript_uses_typescript_grammar() {
+        let path = PathBuf::from("component.ts");
+        let (lang_name, _) = detect_language(&path).unwrap();
+        assert_eq!(lang_name, "typescript");
+    }
+
+    #[test]
+    fn detect_language_tsx_uses_tsx_grammar() {
+        let path = PathBuf::from("component.tsx");
+        let (lang_name, _) = detect_language(&path).unwrap();
+        assert_eq!(lang_name, "tsx");
     }
 
     #[test]

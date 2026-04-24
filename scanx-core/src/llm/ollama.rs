@@ -49,3 +49,31 @@ impl LlmBackend for OllamaBackend {
         &self.model
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_local_sets_model_id() {
+        let b = OllamaBackend::default_local("llama3.2");
+        assert_eq!(b.model_id(), "llama3.2");
+    }
+
+    #[test]
+    fn new_sets_custom_model_id() {
+        let b = OllamaBackend::new("http://localhost", 11434, "deepseek-r1:14b");
+        assert_eq!(b.model_id(), "deepseek-r1:14b");
+    }
+
+    #[test]
+    fn role_mapping_produces_correct_chat_messages() {
+        // Verify the message factory functions preserve content
+        let sys = ChatMessage::system("sys".to_string());
+        let usr = ChatMessage::user("usr".to_string());
+        let ast = ChatMessage::assistant("ast".to_string());
+        assert_eq!(sys.content, "sys");
+        assert_eq!(usr.content, "usr");
+        assert_eq!(ast.content, "ast");
+    }
+}
