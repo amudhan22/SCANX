@@ -47,6 +47,14 @@ impl ToolAllowList {
     pub fn allows(&self, tool: &ToolKind) -> bool {
         self.tools.contains(tool)
     }
+
+    /// Returns a new list containing only tools allowed by BOTH self and other.
+    /// Use this to narrow child agent permissions — never expand them.
+    pub fn intersect(&self, other: &ToolAllowList) -> ToolAllowList {
+        ToolAllowList {
+            tools: self.tools.intersection(&other.tools).cloned().collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,6 +94,7 @@ pub struct AgentOutput {
     pub summary: String,
     pub artifacts: Vec<PathBuf>,
     pub tokens_used: u32,
+    pub skipped: Vec<(PathBuf, String)>, // (path, reason)
 }
 
 pub struct AgentContext {
@@ -110,5 +119,28 @@ mod tests {
         let list = ToolAllowList::scan_and_write();
         assert!(list.allows(&ToolKind::FileWrite));
         assert!(!list.allows(&ToolKind::ShellExec));
+    }
+
+    #[test]
+    fn intersect_narrows_to_common_tools() {
+        let parent = ToolAllowList::scan_and_write(); // FileRead, FileList, Grep, FileWrite
+        let child_request = ToolAllowList::readonly(); // FileRead, FileList, Grep
+        let effective = parent.intersect(&child_request);
+        assert!(effective.allows(&ToolKind::FileRead));
+        assert!(effective.allows(&ToolKind::FileList));
+        assert!(!effective.allows(&ToolKind::FileWrite)); // not in child_request
+        assert!(!effective.allows(&ToolKind::ShellExec));
+    }
+
+    #[test]
+    fn intersect_prevents_permission_expansion() {
+        let restricted = ToolAllowList::readonly();
+        let greedy = ToolAllowList {
+            tools: [ToolKind::FileRead, ToolKind::ShellExec].into_iter().collect(),
+        };
+        // Even if child asks for ShellExec, parent intersection prevents it
+        let effective = restricted.intersect(&greedy);
+        assert!(!effective.allows(&ToolKind::ShellExec));
+        assert!(effective.allows(&ToolKind::FileRead));
     }
 }

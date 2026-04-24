@@ -157,7 +157,7 @@ impl Agent for ScanAgent {
             })
             .collect();
 
-        let validator = SecurityValidator::new(allowed_roots);
+        let validator = SecurityValidator::new(allowed_roots)?;
         let mut all_findings = vec![];
 
         for path in &task.target_paths {
@@ -179,6 +179,7 @@ impl Agent for ScanAgent {
             summary,
             artifacts: vec![],
             tokens_used: 0,
+            skipped: vec![],
         })
     }
 }
