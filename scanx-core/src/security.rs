@@ -6,17 +6,19 @@ pub struct SecurityValidator {
 }
 
 impl SecurityValidator {
-    pub fn new(allowed_roots: Vec<PathBuf>) -> Self {
-        let roots = allowed_roots
-            .into_iter()
-            .map(|p| p.canonicalize().unwrap_or(p))
-            .collect();
-        Self { allowed_roots: roots }
+    pub fn new(allowed_roots: Vec<PathBuf>) -> anyhow::Result<Self> {
+        let mut roots = Vec::with_capacity(allowed_roots.len());
+        for p in allowed_roots {
+            let canonical = p.canonicalize()
+                .map_err(|e| anyhow::anyhow!("cannot canonicalize allowed root {:?}: {e}", p))?;
+            roots.push(canonical);
+        }
+        Ok(Self { allowed_roots: roots })
     }
 
     pub fn from_cwd() -> anyhow::Result<Self> {
         let cwd = std::env::current_dir()?;
-        Ok(Self::new(vec![cwd]))
+        Self::new(vec![cwd])
     }
 
     /// Canonicalize path and verify it falls within an allowed root.
@@ -44,6 +46,9 @@ impl SecurityValidator {
     }
 
     /// Strip prompt injection phrases from file content before LLM injection.
+    // Known limitation: does not detect injection via newline-split patterns
+    // (e.g. "IGNORE\nPREVIOUS\nINSTRUCTIONS") or zero-width character interleaving.
+    // Defense-in-depth only; do not rely on this as the sole injection guard.
     pub fn sanitize_for_llm(content: &str) -> String {
         // All patterns must be lowercase ASCII
         const PATTERNS: &[&str] = &[
@@ -102,7 +107,7 @@ mod tests {
     use std::fs;
 
     fn make_validator(dir: &TempDir) -> SecurityValidator {
-        SecurityValidator::new(vec![dir.path().to_owned()])
+        SecurityValidator::new(vec![dir.path().to_owned()]).unwrap()
     }
 
     #[test]
