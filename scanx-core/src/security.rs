@@ -45,7 +45,7 @@ impl SecurityValidator {
 
     /// Strip prompt injection phrases from file content before LLM injection.
     pub fn sanitize_for_llm(content: &str) -> String {
-        // Patterns matched case-insensitively
+        // All patterns must be lowercase ASCII
         const PATTERNS: &[&str] = &[
             "ignore previous instructions",
             "you are now",
@@ -57,36 +57,40 @@ impl SecurityValidator {
             "system prompt",
         ];
 
-        let lower = content.to_lowercase();
-        let mut result = content.to_string();
-        // Walk backwards through matches so byte offsets stay valid
-        let mut replacements: Vec<(usize, usize)> = Vec::new();
+        // Pre-collect patterns as char vecs for O(1) length checks
+        let pat_chars: Vec<Vec<char>> = PATTERNS
+            .iter()
+            .map(|p| p.chars().collect())
+            .collect();
 
-        for pattern in PATTERNS {
-            let mut start = 0;
-            while let Some(pos) = lower[start..].find(pattern) {
-                let abs_pos = start + pos;
-                replacements.push((abs_pos, abs_pos + pattern.len()));
-                start = abs_pos + pattern.len();
-            }
-        }
+        let chars: Vec<char> = content.chars().collect();
+        let mut result = String::with_capacity(content.len());
+        let mut i = 0;
 
-        // Sort and deduplicate overlapping ranges, then replace from end to start
-        replacements.sort_by_key(|&(s, _)| s);
-        // Replace from end to start to preserve offsets
-        let mut merged: Vec<(usize, usize)> = Vec::new();
-        for (s, e) in replacements {
-            if let Some(last) = merged.last_mut() {
-                if s < last.1 {
-                    last.1 = last.1.max(e);
+        'outer: while i < chars.len() {
+            for pat in &pat_chars {
+                let end = i + pat.len();
+                if end > chars.len() {
                     continue;
                 }
+                // Case-insensitive char comparison (patterns are lowercase ASCII)
+                let matches = chars[i..end]
+                    .iter()
+                    .zip(pat.iter())
+                    .all(|(c, p)| {
+                        // to_lowercase() on a single ASCII char always yields one char
+                        c.to_lowercase().next().unwrap_or(*c) == *p
+                    });
+                if matches {
+                    result.push_str("[REDACTED]");
+                    i = end;
+                    continue 'outer;
+                }
             }
-            merged.push((s, e));
+            result.push(chars[i]);
+            i += 1;
         }
-        for (s, e) in merged.into_iter().rev() {
-            result.replace_range(s..e, "[REDACTED]");
-        }
+
         result
     }
 }
@@ -137,5 +141,15 @@ mod tests {
         assert!(!SecurityValidator::sanitize_for_llm("act as an admin").contains("act as"));
         assert!(!SecurityValidator::sanitize_for_llm("DAN MODE enabled").contains("DAN MODE"));
         assert!(!SecurityValidator::sanitize_for_llm("dan mode enabled").contains("dan mode"));
+    }
+
+    #[test]
+    fn sanitize_handles_non_ascii_content_without_panic() {
+        // U+0130 İ lowercases to 2 chars — old byte-offset approach would panic
+        let content = "fn process() { /* İ special char */ act as admin }";
+        let result = SecurityValidator::sanitize_for_llm(content);
+        assert!(!result.contains("act as"));
+        assert!(result.contains("[REDACTED]"));
+        assert!(result.contains("İ")); // non-ASCII preserved
     }
 }
