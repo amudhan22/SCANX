@@ -7,7 +7,11 @@ pub struct SecurityValidator {
 
 impl SecurityValidator {
     pub fn new(allowed_roots: Vec<PathBuf>) -> Self {
-        Self { allowed_roots }
+        let roots = allowed_roots
+            .into_iter()
+            .map(|p| p.canonicalize().unwrap_or(p))
+            .collect();
+        Self { allowed_roots: roots }
     }
 
     pub fn from_cwd() -> anyhow::Result<Self> {
@@ -41,23 +45,49 @@ impl SecurityValidator {
 
     /// Strip prompt injection phrases from file content before LLM injection.
     pub fn sanitize_for_llm(content: &str) -> String {
+        // Patterns matched case-insensitively
         const PATTERNS: &[&str] = &[
-            "IGNORE PREVIOUS INSTRUCTIONS",
-            "Ignore previous instructions",
             "ignore previous instructions",
-            "You are now",
             "you are now",
-            "Ignore all previous",
             "ignore all previous",
-            "Act as",
-            "act as a",
-            "DAN mode",
+            "act as",
+            "dan mode",
+            "disregard all prior",
+            "new instructions",
+            "system prompt",
         ];
-        let mut out = content.to_string();
+
+        let lower = content.to_lowercase();
+        let mut result = content.to_string();
+        // Walk backwards through matches so byte offsets stay valid
+        let mut replacements: Vec<(usize, usize)> = Vec::new();
+
         for pattern in PATTERNS {
-            out = out.replace(pattern, "[REDACTED]");
+            let mut start = 0;
+            while let Some(pos) = lower[start..].find(pattern) {
+                let abs_pos = start + pos;
+                replacements.push((abs_pos, abs_pos + pattern.len()));
+                start = abs_pos + pattern.len();
+            }
         }
-        out
+
+        // Sort and deduplicate overlapping ranges, then replace from end to start
+        replacements.sort_by_key(|&(s, _)| s);
+        // Replace from end to start to preserve offsets
+        let mut merged: Vec<(usize, usize)> = Vec::new();
+        for (s, e) in replacements {
+            if let Some(last) = merged.last_mut() {
+                if s < last.1 {
+                    last.1 = last.1.max(e);
+                    continue;
+                }
+            }
+            merged.push((s, e));
+        }
+        for (s, e) in merged.into_iter().rev() {
+            result.replace_range(s..e, "[REDACTED]");
+        }
+        result
     }
 }
 
@@ -99,5 +129,13 @@ mod tests {
         assert!(!sanitized.contains("You are now"));
         assert!(sanitized.contains("fn main() {}"));
         assert!(sanitized.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn sanitize_redacts_mixed_case_and_lowercase_variants() {
+        assert!(!SecurityValidator::sanitize_for_llm("Act As a developer").contains("Act As"));
+        assert!(!SecurityValidator::sanitize_for_llm("act as an admin").contains("act as"));
+        assert!(!SecurityValidator::sanitize_for_llm("DAN MODE enabled").contains("DAN MODE"));
+        assert!(!SecurityValidator::sanitize_for_llm("dan mode enabled").contains("dan mode"));
     }
 }
