@@ -33,8 +33,8 @@ pub async fn run_scan(args: ScanArgs) -> anyhow::Result<()> {
         }
     };
 
-    let scratch_dir = std::env::temp_dir().join("scanx-scratch");
-    std::fs::create_dir_all(&scratch_dir)?;
+    let scratch_tmp = tempfile::Builder::new().prefix("scanx-").tempdir()?;
+    let scratch_dir = scratch_tmp.path().to_owned();
 
     let ctx = Arc::new(AgentContext {
         scratch_dir,
@@ -49,7 +49,7 @@ pub async fn run_scan(args: ScanArgs) -> anyhow::Result<()> {
         "json" => {
             println!("{}", serde_json::to_string_pretty(&output.findings)?);
         }
-        _ => {
+        "text" => {
             println!("{}", output.summary);
             for f in &output.findings {
                 println!(
@@ -62,6 +62,7 @@ pub async fn run_scan(args: ScanArgs) -> anyhow::Result<()> {
                 );
             }
         }
+        other => anyhow::bail!("unknown output format {:?}; supported: text, json", other),
     }
 
     Ok(())

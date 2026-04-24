@@ -1,14 +1,15 @@
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 use crossterm::{
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use ratatui::Terminal;
+use tokio::sync::mpsc;
 use scanx_core::{
     agents::{scan::ScanAgent, Agent},
     config::{Config, LlmProvider},
     llm::{LlmBackend, claude::ClaudeBackend, ollama::OllamaBackend},
-    types::{AgentContext, AgentTask},
+    types::{AgentContext, AgentOutput, AgentTask},
 };
 
 mod app;
@@ -52,15 +53,47 @@ async fn run_app(
         }
     };
 
-    let scratch_dir = std::env::temp_dir().join("scanx-scratch");
-    std::fs::create_dir_all(&scratch_dir)?;
+    // Randomized per-session scratch dir — not predictable by other processes
+    let scratch_tmp = tempfile::Builder::new().prefix("scanx-").tempdir()?;
     let ctx = Arc::new(AgentContext {
-        scratch_dir,
+        scratch_dir: scratch_tmp.path().to_owned(),
         config: Arc::new(config),
     });
 
+    // Channel receives scan results from background tokio tasks
+    let (scan_tx, mut scan_rx) = mpsc::channel::<anyhow::Result<AgentOutput>>(4);
+
     loop {
         terminal.draw(|f| ui::render(f, &app))?;
+
+        // Non-blocking check: did a background scan finish?
+        if let Ok(result) = scan_rx.try_recv() {
+            match result {
+                Ok(output) => {
+                    if output.findings.is_empty() {
+                        app.push_message("No findings.".to_string(), false);
+                    } else {
+                        for f in &output.findings {
+                            app.push_message(
+                                format!(
+                                    "[{:?}] {} (line {}): {}",
+                                    f.severity, f.title, f.line, f.description
+                                ),
+                                false,
+                            );
+                        }
+                    }
+                    if !output.skipped.is_empty() {
+                        app.push_message(
+                            format!("{} file(s) skipped.", output.skipped.len()),
+                            false,
+                        );
+                    }
+                }
+                Err(e) => app.push_message(format!("Error: {e}"), false),
+            }
+            app.state = AppState::Idle;
+        }
 
         if let Some(event) = poll_event()? {
             match event {
@@ -74,26 +107,14 @@ async fn run_app(
                 TuiEvent::Enter if app.state == AppState::Idle => {
                     if let Some(path_str) = app.submit_input() {
                         let agent = ScanAgent::new(Arc::clone(&llm));
-                        let task = AgentTask::scan(vec![std::path::PathBuf::from(&path_str)]);
-                        match agent.run(task, Arc::clone(&ctx)).await {
-                            Ok(output) => {
-                                if output.findings.is_empty() {
-                                    app.push_message("No findings.".to_string(), false);
-                                } else {
-                                    for f in &output.findings {
-                                        app.push_message(
-                                            format!(
-                                                "[{:?}] {} (line {}): {}",
-                                                f.severity, f.title, f.line, f.description
-                                            ),
-                                            false,
-                                        );
-                                    }
-                                }
-                            }
-                            Err(e) => app.push_message(format!("Error: {e}"), false),
-                        }
-                        app.state = AppState::Idle;
+                        let task = AgentTask::scan(vec![PathBuf::from(&path_str)]);
+                        let ctx_clone = Arc::clone(&ctx);
+                        let tx = scan_tx.clone();
+                        tokio::spawn(async move {
+                            let result = agent.run(task, ctx_clone).await;
+                            let _ = tx.send(result).await;
+                        });
+                        // state is already Scanning from submit_input()
                     }
                 }
                 _ => {}
