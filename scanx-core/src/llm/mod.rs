@@ -34,6 +34,7 @@ pub trait LlmBackend: Send + Sync {
 }
 
 pub mod ollama;
+pub use ollama::OllamaBackend;
 pub mod claude;
 
 #[cfg(test)]
