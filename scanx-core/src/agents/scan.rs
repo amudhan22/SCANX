@@ -1,1 +1,269 @@
-// TODO
+use std::{path::Path, sync::Arc};
+use async_trait::async_trait;
+use crate::{
+    ast,
+    llm::{LlmBackend, Message},
+    security::SecurityValidator,
+    types::{AgentContext, AgentOutput, AgentTask, Confidence, Finding, ModelTier, Severity},
+    ScanxError,
+};
+use super::Agent;
+
+const SCAN_SYSTEM_PROMPT: &str = "\
+You are a security auditor performing static analysis on source code. \
+Identify security vulnerabilities such as injection flaws, path traversal, \
+hardcoded credentials, insecure deserialization, and missing authentication. \
+Return ONLY a JSON array of findings. Each element must have: \
+severity (Critical|High|Medium|Low|Info), \
+cwe_id (\"CWE-XX\" or null), \
+cvss_score (number or null), \
+line (integer), \
+column (integer, default 0), \
+title (string), \
+description (string), \
+code_snippet (string), \
+recommendation (string), \
+confidence (High|Medium|Low). \
+Return [] if no findings. No markdown, no explanation — only valid JSON.";
+
+pub struct ScanAgent {
+    pub llm: Arc<dyn LlmBackend>,
+}
+
+impl ScanAgent {
+    pub fn new(llm: Arc<dyn LlmBackend>) -> Self {
+        Self { llm }
+    }
+
+    async fn scan_file(
+        &self,
+        path: &Path,
+        validator: &SecurityValidator,
+    ) -> anyhow::Result<Vec<Finding>> {
+        let canonical = validator.validate_path(path)?;
+        let source = std::fs::read_to_string(&canonical)?;
+        let sanitized = SecurityValidator::sanitize_for_llm(&source);
+        let summary = ast::summarize(path, &sanitized);
+
+        let user_content = format!(
+            "File: {}\n\nAST context:\n{}\n\nSource:\n```{}\n{}\n```",
+            path.display(),
+            summary.to_prompt_context(),
+            summary.language,
+            sanitized,
+        );
+
+        let messages = vec![
+            Message::system(SCAN_SYSTEM_PROMPT),
+            Message::user(user_content),
+        ];
+
+        let response = self.llm.complete(messages).await?;
+        parse_findings(path, &response)
+    }
+}
+
+fn parse_findings(file: &Path, json: &str) -> anyhow::Result<Vec<Finding>> {
+    let trimmed = json
+        .trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+
+    #[derive(serde::Deserialize)]
+    struct RawFinding {
+        severity: String,
+        cwe_id: Option<String>,
+        cvss_score: Option<f32>,
+        line: u32,
+        #[serde(default)]
+        column: u32,
+        title: String,
+        description: String,
+        #[serde(default)]
+        code_snippet: String,
+        #[serde(default)]
+        recommendation: String,
+        confidence: String,
+    }
+
+    let raw: Vec<RawFinding> = serde_json::from_str(trimmed)
+        .map_err(|e| ScanxError::FindingParse(format!("{e}: snippet={trimmed:.80}")))?;
+
+    Ok(raw
+        .into_iter()
+        .map(|r| Finding {
+            id: uuid::Uuid::new_v4(),
+            severity: parse_severity(&r.severity),
+            cwe_id: r.cwe_id,
+            cvss_score: r.cvss_score,
+            file: file.to_owned(),
+            line: r.line,
+            column: r.column,
+            title: r.title,
+            description: r.description,
+            code_snippet: r.code_snippet,
+            recommendation: r.recommendation,
+            confidence: parse_confidence(&r.confidence),
+        })
+        .collect())
+}
+
+fn parse_severity(s: &str) -> Severity {
+    match s {
+        "Critical" => Severity::Critical,
+        "High" => Severity::High,
+        "Medium" => Severity::Medium,
+        "Low" => Severity::Low,
+        _ => Severity::Info,
+    }
+}
+
+fn parse_confidence(s: &str) -> Confidence {
+    match s {
+        "High" => Confidence::High,
+        "Low" => Confidence::Low,
+        _ => Confidence::Medium,
+    }
+}
+
+#[async_trait]
+impl Agent for ScanAgent {
+    fn name(&self) -> &str {
+        "ScanAgent"
+    }
+
+    fn description(&self) -> &str {
+        "Static security analysis of source files via AST + LLM"
+    }
+
+    fn model_preference(&self) -> ModelTier {
+        ModelTier::Balanced
+    }
+
+    async fn run(&self, task: AgentTask, ctx: Arc<AgentContext>) -> anyhow::Result<AgentOutput> {
+        let allowed_roots: Vec<std::path::PathBuf> = ctx
+            .config
+            .permissions
+            .allowed_paths
+            .iter()
+            .map(|p| {
+                if p.is_absolute() {
+                    p.clone()
+                } else {
+                    std::env::current_dir().unwrap_or_default().join(p)
+                }
+            })
+            .collect();
+
+        let validator = SecurityValidator::new(allowed_roots);
+        let mut all_findings = vec![];
+
+        for path in &task.target_paths {
+            match self.scan_file(path, &validator).await {
+                Ok(findings) => all_findings.extend(findings),
+                Err(e) => eprintln!("warn: skipping {}: {e}", path.display()),
+            }
+        }
+
+        let summary = format!(
+            "Scanned {} files, found {} findings",
+            task.target_paths.len(),
+            all_findings.len()
+        );
+
+        Ok(AgentOutput {
+            task_id: task.id,
+            findings: all_findings,
+            summary,
+            artifacts: vec![],
+            tokens_used: 0,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::MockLlmBackend;
+    use crate::config::Config;
+    use tempfile::TempDir;
+
+    fn make_ctx(dir: &TempDir) -> Arc<AgentContext> {
+        let mut cfg = Config::default();
+        cfg.permissions.allowed_paths = vec![dir.path().to_owned()];
+        Arc::new(AgentContext {
+            scratch_dir: dir.path().to_owned(),
+            config: Arc::new(cfg),
+        })
+    }
+
+    #[tokio::test]
+    async fn scan_agent_parses_findings_from_mock_llm() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("vuln.rs");
+        std::fs::write(
+            &file,
+            r#"fn query(input: &str) { format!("SELECT * FROM users WHERE id={}", input); }"#,
+        )
+        .unwrap();
+
+        let mock_response = serde_json::json!([{
+            "severity": "High",
+            "cwe_id": "CWE-89",
+            "cvss_score": 8.1,
+            "line": 1,
+            "column": 0,
+            "title": "SQL Injection",
+            "description": "Raw string interpolation into SQL",
+            "code_snippet": "format!(\"SELECT * FROM users WHERE id={}\", input)",
+            "recommendation": "Use parameterized queries",
+            "confidence": "High"
+        }])
+        .to_string();
+
+        let agent = ScanAgent::new(Arc::new(MockLlmBackend { response: mock_response }));
+        let task = AgentTask::scan(vec![file.clone()]);
+        let ctx = make_ctx(&dir);
+
+        let output = agent.run(task, ctx).await.unwrap();
+        assert_eq!(output.findings.len(), 1);
+        assert_eq!(output.findings[0].severity, Severity::High);
+        assert_eq!(output.findings[0].cwe_id, Some("CWE-89".to_string()));
+    }
+
+    #[tokio::test]
+    async fn scan_agent_returns_empty_for_clean_code() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("clean.rs");
+        std::fs::write(&file, "fn add(a: i32, b: i32) -> i32 { a + b }").unwrap();
+
+        let agent = ScanAgent::new(Arc::new(MockLlmBackend { response: "[]".to_string() }));
+        let task = AgentTask::scan(vec![file]);
+        let ctx = make_ctx(&dir);
+
+        let output = agent.run(task, ctx).await.unwrap();
+        assert!(output.findings.is_empty());
+        assert!(output.summary.contains("found 0 findings"));
+    }
+
+    #[tokio::test]
+    async fn scan_agent_skips_path_outside_allowed_root() {
+        let dir = TempDir::new().unwrap();
+        let agent = ScanAgent::new(Arc::new(MockLlmBackend { response: "[]".to_string() }));
+        let task = AgentTask::scan(vec![std::path::PathBuf::from("/etc/passwd")]);
+        let ctx = make_ctx(&dir);
+
+        let output = agent.run(task, ctx).await.unwrap();
+        assert!(output.findings.is_empty());
+    }
+
+    #[test]
+    fn parse_findings_handles_markdown_fenced_json() {
+        let json = "```json\n[]\n```";
+        let path = std::path::Path::new("f.rs");
+        let result = parse_findings(path, json).unwrap();
+        assert!(result.is_empty());
+    }
+}
