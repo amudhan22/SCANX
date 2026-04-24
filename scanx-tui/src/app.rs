@@ -17,10 +17,7 @@ impl App {
     pub fn new() -> Self {
         Self {
             state: AppState::Idle,
-            messages: vec![(
-                "scanx ready. Enter a file path to scan.".to_string(),
-                false,
-            )],
+            messages: vec![("scanx ready. Enter a file path to scan.".to_string(), false)],
             input: String::new(),
             running: true,
             scroll: 0,

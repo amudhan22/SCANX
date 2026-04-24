@@ -1,9 +1,9 @@
+use super::{LlmBackend, Message, Role};
 use async_trait::async_trait;
 use ollama_rs::{
     generation::chat::{request::ChatMessageRequest, ChatMessage},
     Ollama,
 };
-use super::{LlmBackend, Message, Role};
 
 pub struct OllamaBackend {
     client: Ollama,

@@ -1,16 +1,16 @@
-use std::{path::PathBuf, sync::Arc};
 use crossterm::{
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use ratatui::Terminal;
-use tokio::sync::mpsc;
 use scanx_core::{
     agents::{scan::ScanAgent, Agent},
     config::{Config, LlmProvider},
-    llm::{LlmBackend, claude::ClaudeBackend, ollama::OllamaBackend},
+    llm::{claude::ClaudeBackend, ollama::OllamaBackend, LlmBackend},
     types::{AgentContext, AgentOutput, AgentTask},
 };
+use std::{path::PathBuf, sync::Arc};
+use tokio::sync::mpsc;
 
 mod app;
 mod events;
@@ -63,7 +63,7 @@ async fn run_app(
     // Channel receives scan results from background tokio tasks
     let (scan_tx, mut scan_rx) = mpsc::channel::<anyhow::Result<AgentOutput>>(4);
 
-    loop {
+    while app.running {
         terminal.draw(|f| ui::render(f, &app))?;
 
         // Non-blocking check: did a background scan finish?
@@ -92,19 +92,30 @@ async fn run_app(
                 }
                 Err(e) => app.push_message(format!("Error: {e}"), false),
             }
-            app.state = AppState::Idle;
+            app.state = AppState::Done;
         }
 
         if let Some(event) = poll_event()? {
             match event {
-                TuiEvent::Quit => break,
-                TuiEvent::Char(c) if app.state == AppState::Idle => app.input.push(c),
-                TuiEvent::Backspace if app.state == AppState::Idle => {
+                TuiEvent::Quit => app.running = false,
+                TuiEvent::Char(c) if app.state != AppState::Scanning => {
+                    if app.state == AppState::Done {
+                        app.state = AppState::Idle;
+                    }
+                    app.input.push(c);
+                }
+                TuiEvent::Backspace if app.state != AppState::Scanning => {
+                    if app.state == AppState::Done {
+                        app.state = AppState::Idle;
+                    }
                     app.input.pop();
                 }
                 TuiEvent::ScrollUp => app.scroll = app.scroll.saturating_sub(1),
                 TuiEvent::ScrollDown => app.scroll = app.scroll.saturating_add(1),
-                TuiEvent::Enter if app.state == AppState::Idle => {
+                TuiEvent::Enter if app.state != AppState::Scanning => {
+                    if app.state == AppState::Done {
+                        app.state = AppState::Idle;
+                    }
                     if let Some(path_str) = app.submit_input() {
                         let agent = ScanAgent::new(Arc::clone(&llm));
                         let task = AgentTask::scan(vec![PathBuf::from(&path_str)]);

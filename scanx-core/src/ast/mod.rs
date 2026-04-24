@@ -50,7 +50,10 @@ pub fn detect_language(path: &Path) -> Option<(&'static str, Language)> {
         "rs" => Some(("rust", tree_sitter_rust::LANGUAGE.into())),
         "py" => Some(("python", tree_sitter_python::LANGUAGE.into())),
         "js" | "mjs" => Some(("javascript", tree_sitter_javascript::LANGUAGE.into())),
-        "ts" => Some(("typescript", tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())),
+        "ts" => Some((
+            "typescript",
+            tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        )),
         "tsx" => Some(("tsx", tree_sitter_typescript::LANGUAGE_TSX.into())),
         _ => None,
     }
@@ -88,7 +91,13 @@ pub fn summarize(path: &Path, source: &str) -> AstSummary {
     let mut imports = vec![];
     let mut string_literals = vec![];
 
-    walk_node(root, source, &mut functions, &mut imports, &mut string_literals);
+    walk_node(
+        root,
+        source,
+        &mut functions,
+        &mut imports,
+        &mut string_literals,
+    );
 
     AstSummary {
         language: lang_name.to_string(),
@@ -171,10 +180,7 @@ fn walk_node(
         }
         // String literals (all languages)
         "string_literal" | "string" | "string_content" => {
-            let text = node
-                .utf8_text(source.as_bytes())
-                .unwrap_or("")
-                .to_string();
+            let text = node.utf8_text(source.as_bytes()).unwrap_or("").to_string();
             if text.len() > 3 {
                 string_literals.push(StringLiteral {
                     value: text,

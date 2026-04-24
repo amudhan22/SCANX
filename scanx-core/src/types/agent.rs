@@ -1,8 +1,8 @@
-use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
-use serde::{Deserialize, Serialize};
-use uuid::Uuid;
-use crate::config::Config;
 use super::finding::Finding;
+use crate::config::Config;
+use serde::{Deserialize, Serialize};
+use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
+use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -136,7 +136,9 @@ mod tests {
     fn intersect_prevents_permission_expansion() {
         let restricted = ToolAllowList::readonly();
         let greedy = ToolAllowList {
-            tools: [ToolKind::FileRead, ToolKind::ShellExec].into_iter().collect(),
+            tools: [ToolKind::FileRead, ToolKind::ShellExec]
+                .into_iter()
+                .collect(),
         };
         // Even if child asks for ShellExec, parent intersection prevents it
         let effective = restricted.intersect(&greedy);

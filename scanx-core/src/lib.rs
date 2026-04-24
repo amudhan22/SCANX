@@ -1,11 +1,14 @@
-pub mod error;
-pub mod types;
-pub mod llm;
-pub mod config;
-pub mod security;
-pub mod ast;
 pub mod agents;
+pub mod ast;
+pub mod config;
+pub mod error;
+pub mod llm;
+pub mod security;
+pub mod types;
 
-pub use error::ScanxError;
-pub use types::{Finding, Severity, Confidence, AgentTask, AgentOutput, AgentContext, ModelTier, ToolAllowList, ToolKind};
 pub use agents::{Agent, ScanAgent};
+pub use error::ScanxError;
+pub use types::{
+    AgentContext, AgentOutput, AgentTask, Confidence, Finding, ModelTier, Severity, ToolAllowList,
+    ToolKind,
+};

@@ -17,7 +17,9 @@ pub fn poll_event() -> anyhow::Result<Option<TuiEvent>> {
         if let Event::Key(key) = event::read()? {
             let ev = match key.code {
                 KeyCode::Char('q') if key.modifiers.is_empty() => TuiEvent::Quit,
-                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => TuiEvent::Quit,
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    TuiEvent::Quit
+                }
                 KeyCode::Enter => TuiEvent::Enter,
                 KeyCode::Backspace => TuiEvent::Backspace,
                 KeyCode::Up => TuiEvent::ScrollUp,

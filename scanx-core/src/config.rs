@@ -79,7 +79,9 @@ fn default_allowed_paths() -> Vec<PathBuf> {
 
 impl Default for Permissions {
     fn default() -> Self {
-        Self { allowed_paths: default_allowed_paths() }
+        Self {
+            allowed_paths: default_allowed_paths(),
+        }
     }
 }
 

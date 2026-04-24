@@ -1,5 +1,5 @@
-pub mod finding;
 pub mod agent;
+pub mod finding;
 
-pub use finding::{Finding, Severity, Confidence};
-pub use agent::{AgentTask, AgentOutput, AgentContext, ModelTier, ToolAllowList, ToolKind};
+pub use agent::{AgentContext, AgentOutput, AgentTask, ModelTier, ToolAllowList, ToolKind};
+pub use finding::{Confidence, Finding, Severity};

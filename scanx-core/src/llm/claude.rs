@@ -1,6 +1,6 @@
+use super::{LlmBackend, Message, Role};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use super::{LlmBackend, Message, Role};
 
 const ANTHROPIC_API: &str = "https://api.anthropic.com/v1/messages";
 const ANTHROPIC_VERSION: &str = "2023-06-01";

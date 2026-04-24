@@ -1,5 +1,4 @@
-use std::{path::Path, sync::Arc};
-use async_trait::async_trait;
+use super::Agent;
 use crate::{
     ast,
     llm::{LlmBackend, Message},
@@ -7,7 +6,12 @@ use crate::{
     types::{AgentContext, AgentOutput, AgentTask, Confidence, Finding, ModelTier, Severity},
     ScanxError,
 };
-use super::Agent;
+use async_trait::async_trait;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 const SCAN_SYSTEM_PROMPT: &str = "\
 You are a security auditor performing static analysis on source code. \
@@ -33,6 +37,34 @@ pub struct ScanAgent {
 impl ScanAgent {
     pub fn new(llm: Arc<dyn LlmBackend>) -> Self {
         Self { llm }
+    }
+
+    fn collect_scan_targets(path: &Path, files: &mut Vec<PathBuf>) -> anyhow::Result<()> {
+        if path.is_file() {
+            if ast::detect_language(path).is_some() {
+                files.push(path.to_owned());
+            }
+            return Ok(());
+        }
+
+        if path.is_dir() {
+            for entry in fs::read_dir(path)? {
+                let entry = entry?;
+                let child = entry.path();
+                let file_name = entry.file_name();
+                let file_name = file_name.to_string_lossy();
+
+                if child.is_dir()
+                    && matches!(file_name.as_ref(), ".git" | "target" | "node_modules")
+                {
+                    continue;
+                }
+
+                Self::collect_scan_targets(&child, files)?;
+            }
+        }
+
+        Ok(())
     }
 
     async fn scan_file(
@@ -69,10 +101,7 @@ impl ScanAgent {
             sanitized,
         );
 
-        let messages = vec![
-            Message::system(system_prompt),
-            Message::user(user_content),
-        ];
+        let messages = vec![Message::system(system_prompt), Message::user(user_content)];
 
         let response = self.llm.complete(messages).await?;
         parse_findings(path, &response)
@@ -185,22 +214,37 @@ impl Agent for ScanAgent {
         let mut all_findings = vec![];
         // Issue 5: collect skipped paths with their error reasons
         let mut skipped = vec![];
+        let mut scan_targets = vec![];
 
         for path in &task.target_paths {
+            match validator.validate_path(path) {
+                Ok(validated_path) => {
+                    if let Err(e) = Self::collect_scan_targets(&validated_path, &mut scan_targets) {
+                        skipped.push((path.clone(), e.to_string()));
+                    }
+                }
+                Err(e) => skipped.push((path.clone(), e.to_string())),
+            }
+        }
+
+        for path in &scan_targets {
             match self
-                .scan_file(path, &validator, ctx.config.scan.max_file_size, &system_prompt)
+                .scan_file(
+                    path,
+                    &validator,
+                    ctx.config.scan.max_file_size,
+                    &system_prompt,
+                )
                 .await
             {
                 Ok(findings) => all_findings.extend(findings),
-                Err(e) => {
-                    skipped.push((path.clone(), e.to_string()));
-                }
+                Err(e) => skipped.push((path.clone(), e.to_string())),
             }
         }
 
         let summary = format!(
             "Scanned {} files, found {} findings",
-            task.target_paths.len(),
+            scan_targets.len(),
             all_findings.len()
         );
 
@@ -218,8 +262,8 @@ impl Agent for ScanAgent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::llm::MockLlmBackend;
     use crate::config::Config;
+    use crate::llm::MockLlmBackend;
     use tempfile::TempDir;
 
     fn make_ctx(dir: &TempDir) -> Arc<AgentContext> {
@@ -255,7 +299,9 @@ mod tests {
         }])
         .to_string();
 
-        let agent = ScanAgent::new(Arc::new(MockLlmBackend { response: mock_response }));
+        let agent = ScanAgent::new(Arc::new(MockLlmBackend {
+            response: mock_response,
+        }));
         let task = AgentTask::scan(vec![file.clone()]);
         let ctx = make_ctx(&dir);
 
@@ -271,7 +317,9 @@ mod tests {
         let file = dir.path().join("clean.rs");
         std::fs::write(&file, "fn add(a: i32, b: i32) -> i32 { a + b }").unwrap();
 
-        let agent = ScanAgent::new(Arc::new(MockLlmBackend { response: "[]".to_string() }));
+        let agent = ScanAgent::new(Arc::new(MockLlmBackend {
+            response: "[]".to_string(),
+        }));
         let task = AgentTask::scan(vec![file]);
         let ctx = make_ctx(&dir);
 
@@ -283,7 +331,9 @@ mod tests {
     #[tokio::test]
     async fn scan_agent_skips_path_outside_allowed_root() {
         let dir = TempDir::new().unwrap();
-        let agent = ScanAgent::new(Arc::new(MockLlmBackend { response: "[]".to_string() }));
+        let agent = ScanAgent::new(Arc::new(MockLlmBackend {
+            response: "[]".to_string(),
+        }));
         let task = AgentTask::scan(vec![std::path::PathBuf::from("/etc/passwd")]);
         let ctx = make_ctx(&dir);
 
@@ -296,7 +346,9 @@ mod tests {
     #[tokio::test]
     async fn scan_agent_records_skipped_for_path_outside_root() {
         let dir = TempDir::new().unwrap();
-        let agent = ScanAgent::new(Arc::new(MockLlmBackend { response: "[]".to_string() }));
+        let agent = ScanAgent::new(Arc::new(MockLlmBackend {
+            response: "[]".to_string(),
+        }));
         let task = AgentTask::scan(vec![std::path::PathBuf::from("/etc/passwd")]);
         let ctx = make_ctx(&dir);
 
@@ -313,7 +365,9 @@ mod tests {
         // Write a file larger than the default 1 MiB limit
         std::fs::write(&file, "x".repeat(2_000_000)).unwrap();
 
-        let agent = ScanAgent::new(Arc::new(MockLlmBackend { response: "[]".to_string() }));
+        let agent = ScanAgent::new(Arc::new(MockLlmBackend {
+            response: "[]".to_string(),
+        }));
         let task = AgentTask::scan(vec![file]);
         let mut cfg = Config::default(); // max_file_size = 1 MiB
         cfg.permissions.allowed_paths = vec![dir.path().to_owned()];
@@ -335,7 +389,9 @@ mod tests {
         std::fs::write(&file, "fn foo() {}").unwrap();
 
         // Capture the system prompt passed to the LLM via MockLlmBackend
-        let agent = ScanAgent::new(Arc::new(MockLlmBackend { response: "[]".to_string() }));
+        let agent = ScanAgent::new(Arc::new(MockLlmBackend {
+            response: "[]".to_string(),
+        }));
         let mut task = AgentTask::scan(vec![file]);
         task.parent_summary = Some("This is a web service with 42 dependencies.".to_string());
         let ctx = make_ctx(&dir);
@@ -344,6 +400,51 @@ mod tests {
         let output = agent.run(task, ctx).await.unwrap();
         assert!(output.findings.is_empty());
         assert!(output.skipped.is_empty());
+    }
+
+    #[tokio::test]
+    async fn scan_agent_recursively_scans_supported_files_in_directories() {
+        let dir = TempDir::new().unwrap();
+        let nested = dir.path().join("src/nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let rust_file = nested.join("lib.rs");
+        let py_file = dir.path().join("script.py");
+        let txt_file = dir.path().join("notes.txt");
+        let target_file = dir.path().join("target/generated.rs");
+        std::fs::create_dir_all(target_file.parent().unwrap()).unwrap();
+        std::fs::write(&rust_file, "fn vulnerable() {}").unwrap();
+        std::fs::write(&py_file, "def main():\n    return 1\n").unwrap();
+        std::fs::write(&txt_file, "ignore me").unwrap();
+        std::fs::write(&target_file, "fn generated() {}").unwrap();
+
+        let agent = ScanAgent::new(Arc::new(MockLlmBackend {
+            response: "[]".to_string(),
+        }));
+        let task = AgentTask::scan(vec![dir.path().to_owned()]);
+        let ctx = make_ctx(&dir);
+
+        let output = agent.run(task, ctx).await.unwrap();
+        assert!(output.findings.is_empty());
+        assert!(output.skipped.is_empty());
+        assert_eq!(output.summary, "Scanned 2 files, found 0 findings");
+    }
+
+    #[tokio::test]
+    async fn scan_agent_ignores_unsupported_top_level_files() {
+        let dir = TempDir::new().unwrap();
+        let txt_file = dir.path().join("README.txt");
+        std::fs::write(&txt_file, "not source code").unwrap();
+
+        let agent = ScanAgent::new(Arc::new(MockLlmBackend {
+            response: "[]".to_string(),
+        }));
+        let task = AgentTask::scan(vec![txt_file]);
+        let ctx = make_ctx(&dir);
+
+        let output = agent.run(task, ctx).await.unwrap();
+        assert!(output.findings.is_empty());
+        assert!(output.skipped.is_empty());
+        assert_eq!(output.summary, "Scanned 0 files, found 0 findings");
     }
 
     #[test]

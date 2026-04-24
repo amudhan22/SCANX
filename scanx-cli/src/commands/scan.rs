@@ -1,11 +1,11 @@
 use clap::Args;
-use std::{path::PathBuf, sync::Arc};
 use scanx_core::{
     agents::{scan::ScanAgent, Agent},
     config::{Config, LlmProvider},
-    llm::{LlmBackend, claude::ClaudeBackend, ollama::OllamaBackend},
+    llm::{claude::ClaudeBackend, ollama::OllamaBackend, LlmBackend},
     types::{AgentContext, AgentTask},
 };
+use std::{path::PathBuf, sync::Arc};
 
 #[derive(Args, Debug)]
 pub struct ScanArgs {

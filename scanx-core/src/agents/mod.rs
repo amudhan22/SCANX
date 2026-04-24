@@ -1,6 +1,6 @@
+use crate::types::{AgentContext, AgentOutput, AgentTask, ModelTier};
 use async_trait::async_trait;
 use std::sync::Arc;
-use crate::types::{AgentTask, AgentOutput, ModelTier, AgentContext};
 
 #[async_trait]
 pub trait Agent: Send + Sync {

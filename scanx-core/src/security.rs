@@ -1,5 +1,5 @@
-use std::path::{Path, PathBuf};
 use crate::error::ScanxError;
+use std::path::{Path, PathBuf};
 
 pub struct SecurityValidator {
     allowed_roots: Vec<PathBuf>,
@@ -9,11 +9,14 @@ impl SecurityValidator {
     pub fn new(allowed_roots: Vec<PathBuf>) -> anyhow::Result<Self> {
         let mut roots = Vec::with_capacity(allowed_roots.len());
         for p in allowed_roots {
-            let canonical = p.canonicalize()
+            let canonical = p
+                .canonicalize()
                 .map_err(|e| anyhow::anyhow!("cannot canonicalize allowed root {:?}: {e}", p))?;
             roots.push(canonical);
         }
-        Ok(Self { allowed_roots: roots })
+        Ok(Self {
+            allowed_roots: roots,
+        })
     }
 
     pub fn from_cwd() -> anyhow::Result<Self> {
@@ -24,9 +27,7 @@ impl SecurityValidator {
     /// Canonicalize path and verify it falls within an allowed root.
     /// CVE-2025-68145: always resolve symlinks before checking containment.
     pub fn validate_path(&self, path: &Path) -> anyhow::Result<PathBuf> {
-        let canonical = path
-            .canonicalize()
-            .map_err(ScanxError::PathResolution)?;
+        let canonical = path.canonicalize().map_err(ScanxError::PathResolution)?;
 
         let within = self
             .allowed_roots
@@ -63,10 +64,7 @@ impl SecurityValidator {
         ];
 
         // Pre-collect patterns as char vecs for O(1) length checks
-        let pat_chars: Vec<Vec<char>> = PATTERNS
-            .iter()
-            .map(|p| p.chars().collect())
-            .collect();
+        let pat_chars: Vec<Vec<char>> = PATTERNS.iter().map(|p| p.chars().collect()).collect();
 
         let chars: Vec<char> = content.chars().collect();
         let mut result = String::with_capacity(content.len());
@@ -79,13 +77,10 @@ impl SecurityValidator {
                     continue;
                 }
                 // Case-insensitive char comparison (patterns are lowercase ASCII)
-                let matches = chars[i..end]
-                    .iter()
-                    .zip(pat.iter())
-                    .all(|(c, p)| {
-                        // to_lowercase() on a single ASCII char always yields one char
-                        c.to_lowercase().next().unwrap_or(*c) == *p
-                    });
+                let matches = chars[i..end].iter().zip(pat.iter()).all(|(c, p)| {
+                    // to_lowercase() on a single ASCII char always yields one char
+                    c.to_lowercase().next().unwrap_or(*c) == *p
+                });
                 if matches {
                     result.push_str("[REDACTED]");
                     i = end;
@@ -103,8 +98,8 @@ impl SecurityValidator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::TempDir;
     use std::fs;
+    use tempfile::TempDir;
 
     fn make_validator(dir: &TempDir) -> SecurityValidator {
         SecurityValidator::new(vec![dir.path().to_owned()]).unwrap()
