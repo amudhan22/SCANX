@@ -47,7 +47,7 @@ struct ClaudeResponse {
 struct ClaudeContent {
     #[serde(rename = "type")]
     kind: String,
-    text: String,
+    text: Option<String>,
 }
 
 #[async_trait]
@@ -93,7 +93,7 @@ impl LlmBackend for ClaudeBackend {
         resp.content
             .into_iter()
             .find(|c| c.kind == "text")
-            .map(|c| c.text)
+            .and_then(|c| c.text)
             .ok_or_else(|| anyhow::anyhow!("no text content in Claude response"))
     }
 
