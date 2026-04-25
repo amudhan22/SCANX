@@ -10,5 +10,8 @@ pub trait Agent: Send + Sync {
     async fn run(&self, task: AgentTask, ctx: Arc<AgentContext>) -> anyhow::Result<AgentOutput>;
 }
 
+pub mod explore;
 pub mod scan;
+
+pub use explore::ExploreAgent;
 pub use scan::ScanAgent;
