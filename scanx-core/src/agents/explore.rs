@@ -19,14 +19,21 @@ impl Default for ExploreAgent {
 }
 
 fn extract_dependencies(root: &std::path::Path) -> Vec<String> {
-    let mut deps = vec![];
+    use std::collections::HashSet;
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut deps: Vec<String> = vec![];
 
     let cargo_toml = root.join("Cargo.toml");
     if let Ok(content) = std::fs::read_to_string(&cargo_toml) {
         if let Ok(value) = content.parse::<toml::Value>() {
-            if let Some(table) = value.get("dependencies").and_then(|v| v.as_table()) {
-                for key in table.keys() {
-                    deps.push(key.clone());
+            // Collect from [dependencies], [dev-dependencies], [build-dependencies]
+            for section in &["dependencies", "dev-dependencies", "build-dependencies"] {
+                if let Some(table) = value.get(*section).and_then(|v| v.as_table()) {
+                    for key in table.keys() {
+                        if seen.insert(key.clone()) {
+                            deps.push(key.clone());
+                        }
+                    }
                 }
             }
         }
@@ -35,13 +42,18 @@ fn extract_dependencies(root: &std::path::Path) -> Vec<String> {
     let pkg_json = root.join("package.json");
     if let Ok(content) = std::fs::read_to_string(&pkg_json) {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&content) {
-            for key in value
-                .get("dependencies")
-                .and_then(|v| v.as_object())
-                .into_iter()
-                .flat_map(|obj| obj.keys())
-            {
-                deps.push(key.clone());
+            // Collect from dependencies and devDependencies
+            for section in &["dependencies", "devDependencies"] {
+                for key in value
+                    .get(*section)
+                    .and_then(|v| v.as_object())
+                    .into_iter()
+                    .flat_map(|obj| obj.keys())
+                {
+                    if seen.insert(key.clone()) {
+                        deps.push(key.clone());
+                    }
+                }
             }
         }
     }
@@ -87,6 +99,7 @@ impl Agent for ExploreAgent {
         for entry in WalkBuilder::new(&canonical_root)
             .hidden(false)
             .git_ignore(true)
+            .follow_links(false)
             .build()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_type().map(|ft| ft.is_file()).unwrap_or(false))
@@ -100,6 +113,16 @@ impl Agent for ExploreAgent {
             })
         {
             let path = entry.path().to_owned();
+
+            // Re-validate each individual file path to catch symlinks that resolve
+            // outside the allowed root (CVE-2025-68145 symlink bypass).
+            let path = match validator.validate_path(&path) {
+                Ok(p) => p,
+                Err(e) => {
+                    skipped.push((path, e.to_string()));
+                    continue;
+                }
+            };
 
             let meta = match std::fs::metadata(&path) {
                 Ok(m) => m,
@@ -299,5 +322,33 @@ tokio = "1"
         let deps = extract_dependencies(dir.path());
         assert!(deps.contains(&"anyhow".to_string()));
         assert!(deps.contains(&"thiserror".to_string()));
+    }
+
+    #[tokio::test]
+    async fn explore_agent_language_stats_sorted_by_file_count_desc() {
+        let dir = TempDir::new().unwrap();
+
+        // 3 Rust files and 1 Python file — rust must appear first in language_stats
+        std::fs::write(dir.path().join("main.rs"), "fn main() {}").unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn foo() {}").unwrap();
+        std::fs::write(dir.path().join("util.rs"), "pub fn bar() {}").unwrap();
+        std::fs::write(dir.path().join("script.py"), "print('hello')").unwrap();
+
+        let agent = ExploreAgent::new();
+        let task = explore_task(vec![dir.path().to_owned()]);
+        let ctx = make_ctx(&dir);
+
+        let output = agent.run(task, ctx).await.unwrap();
+        let map: CodebaseMap =
+            serde_json::from_str(&std::fs::read_to_string(&output.artifacts[0]).unwrap()).unwrap();
+
+        assert!(
+            !map.language_stats.is_empty(),
+            "language_stats must not be empty"
+        );
+        assert_eq!(
+            map.language_stats[0].language, "rust",
+            "rust (3 files) must sort before python (1 file)"
+        );
     }
 }
