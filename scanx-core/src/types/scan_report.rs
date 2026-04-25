@@ -12,6 +12,8 @@ pub struct ScanReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::finding::{Confidence, Severity};
+    use std::path::PathBuf;
 
     #[test]
     fn scan_report_default_is_empty() {
@@ -22,7 +24,16 @@ mod tests {
 
     #[test]
     fn scan_report_round_trips_json() {
+        let finding = Finding::new(
+            Severity::High,
+            PathBuf::from("src/main.rs"),
+            10,
+            "Hardcoded Secret",
+            "API key found in source file",
+            Confidence::High,
+        );
         let r = ScanReport {
+            findings: vec![finding],
             total_files_scanned: 3,
             total_files_skipped: 1,
             ..Default::default()
@@ -31,5 +42,8 @@ mod tests {
         let parsed: ScanReport = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.total_files_scanned, 3);
         assert_eq!(parsed.total_files_skipped, 1);
+        assert_eq!(parsed.findings.len(), 1);
+        assert_eq!(parsed.findings[0].severity, Severity::High);
+        assert_eq!(parsed.findings[0].line, 10);
     }
 }

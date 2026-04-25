@@ -1,14 +1,14 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FileEntry {
     pub path: PathBuf,
     pub language: String,
     pub size_bytes: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LanguageStat {
     pub language: String,
     pub file_count: usize,
@@ -21,7 +21,6 @@ pub struct CodebaseMap {
     pub files: Vec<FileEntry>,
     pub language_stats: Vec<LanguageStat>,
     pub dependencies: Vec<String>,
-    pub total_files: usize,
     pub scanned_bytes: u64,
 }
 
@@ -30,7 +29,7 @@ impl CodebaseMap {
         let mut s = format!(
             "Root: {}\nFiles: {}\nTotal size: {} bytes\n",
             self.root.display(),
-            self.total_files,
+            self.files.len(),
             self.scanned_bytes
         );
         if !self.language_stats.is_empty() {
@@ -43,7 +42,13 @@ impl CodebaseMap {
             }
         }
         if !self.dependencies.is_empty() {
-            s.push_str(&format!("Dependencies: {}\n", self.dependencies.len()));
+            s.push_str("Dependencies:\n");
+            for dep in self.dependencies.iter().take(20) {
+                s.push_str(&format!("  {dep}\n"));
+            }
+            if self.dependencies.len() > 20 {
+                s.push_str(&format!("  ... and {} more\n", self.dependencies.len() - 20));
+            }
         }
         s
     }
@@ -55,9 +60,16 @@ mod tests {
 
     #[test]
     fn to_summary_includes_root_and_file_count() {
+        let files: Vec<FileEntry> = (0..5)
+            .map(|i| FileEntry {
+                path: PathBuf::from(format!("/src/file{i}.rs")),
+                language: "rust".into(),
+                size_bytes: 200,
+            })
+            .collect();
         let map = CodebaseMap {
             root: PathBuf::from("/src"),
-            total_files: 5,
+            files,
             scanned_bytes: 1024,
             language_stats: vec![LanguageStat {
                 language: "rust".into(),
@@ -68,7 +80,7 @@ mod tests {
         };
         let s = map.to_summary_string();
         assert!(s.contains("/src"), "expected root path in summary");
-        assert!(s.contains("5"), "expected file count in summary");
+        assert!(s.contains("Files: 5"), "expected file count in summary");
         assert!(s.contains("rust"), "expected language in summary");
     }
 
@@ -76,7 +88,6 @@ mod tests {
     fn to_summary_no_language_stats_omits_languages_section() {
         let map = CodebaseMap {
             root: PathBuf::from("/tmp"),
-            total_files: 0,
             ..Default::default()
         };
         let s = map.to_summary_string();
@@ -92,13 +103,12 @@ mod tests {
                 language: "rust".into(),
                 size_bytes: 512,
             }],
-            total_files: 1,
             scanned_bytes: 512,
             ..Default::default()
         };
         let json = serde_json::to_string(&map).unwrap();
         let parsed: CodebaseMap = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.total_files, 1);
+        assert_eq!(parsed.files.len(), 1);
         assert_eq!(parsed.files[0].language, "rust");
     }
 }
